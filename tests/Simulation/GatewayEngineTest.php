@@ -186,4 +186,114 @@ class GatewayEngineTest extends TestCase
         $this->assertSame('ok', $result['status']);
         $this->assertSame(50, $result['value']);
     }
+
+    public function testPollRuleRespectsInterval(): void
+    {
+        $source = $this->createMock(ConnectorInterface::class);
+        $source->method('read')->willReturn(['40001' => 1]);
+        $target = $this->createMock(ConnectorInterface::class);
+        $target->expects($this->once())->method('write');
+
+        $engine = $this->engineWith($source, $target);
+        $engine->addRule(new GatewayRule('interval', 'plc-001', '40001', 'opcua-server', 'ns=1;s=Temp', interval: 60000));
+
+        $engine->tick();
+        $engine->tick();
+    }
+
+    public function testChangeRuleRunsOnTickAndSkipsUnchanged(): void
+    {
+        $source = $this->createMock(ConnectorInterface::class);
+        $source->method('read')->willReturnOnConsecutiveCalls(
+            ['40001' => 1],
+            ['40001' => 1],
+            ['40001' => 2],
+        );
+        $target = $this->createMock(ConnectorInterface::class);
+        $target->expects($this->exactly(2))->method('write');
+
+        $engine = $this->engineWith($source, $target);
+        $engine->addRule(new GatewayRule('change', 'plc-001', '40001', 'opcua-server', 'ns=1;s=Temp', trigger: 'change', interval: 0));
+
+        $engine->tick();
+        $engine->tick();
+        $engine->tick();
+    }
+
+    public function testChangeRuleRetriesAfterFailedWrite(): void
+    {
+        $source = $this->createMock(ConnectorInterface::class);
+        $source->method('read')->willReturn(['40001' => 2]);
+        $target = $this->createMock(ConnectorInterface::class);
+        $attempt = 0;
+        $target->expects($this->exactly(2))->method('write')->willReturnCallback(function () use (&$attempt) {
+            if (++$attempt === 1) {
+                throw new \RuntimeException('offline');
+            }
+            return ['ns=1;s=Temp' => 2];
+        });
+
+        $engine = $this->engineWith($source, $target);
+        $engine->addRule(new GatewayRule('retry', 'plc-001', '40001', 'opcua-server', 'ns=1;s=Temp', trigger: 'change', interval: 0));
+
+        $first = $engine->tick();
+        $second = $engine->tick();
+
+        $this->assertSame('error', $first['retry']['status']);
+        $this->assertSame('ok', $second['retry']['status']);
+    }
+
+    public function testCronRuleRunsOnTick(): void
+    {
+        $source = $this->createMock(ConnectorInterface::class);
+        $source->method('read')->willReturn(['40001' => 1]);
+        $target = $this->createMock(ConnectorInterface::class);
+        $target->expects($this->once())->method('write');
+
+        $engine = $this->engineWith($source, $target);
+        $engine->addRule(new GatewayRule('cron', 'plc-001', '40001', 'opcua-server', 'ns=1;s=Temp', trigger: 'cron', interval: 0, cronExpression: '* * * * *'));
+
+        $engine->tick();
+    }
+
+    public function testCronExpressionMatching(): void
+    {
+        $engine = $this->engineWith(
+            $this->createMock(ConnectorInterface::class),
+            $this->createMock(ConnectorInterface::class),
+        );
+        $match = new \ReflectionMethod($engine, 'cronMatches');
+        $at = new \DateTimeImmutable('2026-11-05 12:30:00'); // Thursday
+
+        $this->assertTrue($match->invoke($engine, '30 12 * * *', $at));
+        $this->assertTrue($match->invoke($engine, '*/15 * * * *', $at));
+        $this->assertFalse($match->invoke($engine, '0 12 * * *', $at));
+        $this->assertFalse($match->invoke($engine, '0 0 31 2 *', $at));
+        $this->assertTrue($match->invoke($engine, '30 12 6 11 4', $at)); // day-of-week OR
+        $this->assertFalse($match->invoke($engine, '30 12 6 11 3', $at));
+    }
+
+    private function engineWith(ConnectorInterface $source, ConnectorInterface $target): GatewayEngine
+    {
+        $protocol = $this->createMock(ProtocolInterface::class);
+        $protocol->method('createConnector')->willReturnOnConsecutiveCalls($source, $target);
+
+        $configRepo = $this->createMock(ConfigRepositoryInterface::class);
+        $configRepo->method('getDeviceConfig')->willReturn(['protocol' => 'mock', 'host' => '127.0.0.1', 'port' => 0]);
+
+        $events = new class implements EventDispatcherInterface {
+            public function dispatch(object $event): object { return $event; }
+        };
+
+        $connections = new ConnectionManager(
+            ['mock' => $protocol],
+            $configRepo,
+            $events,
+            new SyncCoroutineAdapter(),
+            new NullLogDriver(),
+            new LazyStrategy(),
+        );
+
+        return new GatewayEngine($connections, $events, new SyncCoroutineAdapter(), new NullLogDriver());
+    }
 }

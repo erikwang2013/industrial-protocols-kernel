@@ -26,6 +26,12 @@ class GatewayEngine
     /** @var array<string, array{source: mixed, target: mixed}> */
     private array $lastValues = [];
 
+    /** @var array<string, int> */
+    private array $lastRunAt = [];
+
+    /** @var array<string, string> */
+    private array $lastCronMinute = [];
+
     private bool $running = false;
 
     public function __construct(
@@ -37,6 +43,7 @@ class GatewayEngine
 
     public function addRule(GatewayRule $rule): void
     {
+        unset($this->lastValues[$rule->id], $this->lastRunAt[$rule->id], $this->lastCronMinute[$rule->id]);
         $this->rules[$rule->id] = $rule;
         $this->breakers[$rule->id] = new CircuitBreaker(
             $rule->id,
@@ -47,7 +54,13 @@ class GatewayEngine
 
     public function removeRule(string $ruleId): void
     {
-        unset($this->rules[$ruleId], $this->breakers[$ruleId], $this->lastValues[$ruleId]);
+        unset(
+            $this->rules[$ruleId],
+            $this->breakers[$ruleId],
+            $this->lastValues[$ruleId],
+            $this->lastRunAt[$ruleId],
+            $this->lastCronMinute[$ruleId],
+        );
     }
 
     /** @return array<string, GatewayRule> */
@@ -57,7 +70,7 @@ class GatewayEngine
     }
 
     /**
-     * Execute all poll-triggered rules once.
+     * Execute all due rules once.
      * For coroutine environments, rules execute in parallel.
      */
     public function tick(): array
@@ -65,9 +78,19 @@ class GatewayEngine
         $results = [];
         $tasks = [];
         $taskIds = [];
+        $now = new \DateTimeImmutable();
+        $nowMs = (int) floor(microtime(true) * 1000);
 
         foreach ($this->rules as $ruleId => $rule) {
-            if ($rule->trigger !== 'poll') continue;
+            if ($rule->trigger === 'cron') {
+                if ($rule->cronExpression === null || !$this->cronMatches($rule->cronExpression, $now)) continue;
+                $minute = $now->format('Y-m-d H:i');
+                if (($this->lastCronMinute[$ruleId] ?? null) === $minute) continue;
+                $this->lastCronMinute[$ruleId] = $minute;
+            } else {
+                if ($nowMs - ($this->lastRunAt[$ruleId] ?? 0) < $rule->interval) continue;
+                $this->lastRunAt[$ruleId] = $nowMs;
+            }
 
             $breaker = $this->breakers[$ruleId];
             if ($breaker->isOpen()) continue;
@@ -122,13 +145,12 @@ class GatewayEngine
             $sourceData = $sourceConn->read($rule->sourcePoint);
 
             // For 'change' trigger: skip if value hasn't changed
-            if ($rule->trigger === 'change') {
-                $prevSource = $this->lastValues[$rule->id]['source'] ?? null;
-                $currentSource = $sourceData[$rule->sourcePoint] ?? null;
-                if ($prevSource === $currentSource) {
-                    return ['status' => 'skipped', 'rule' => $rule->id];
-                }
-                $this->lastValues[$rule->id]['source'] = $currentSource;
+            $currentSource = $sourceData[$rule->sourcePoint] ?? null;
+            if ($rule->trigger === 'change'
+                && array_key_exists($rule->id, $this->lastValues)
+                && $this->lastValues[$rule->id]['source'] === $currentSource
+            ) {
+                return ['status' => 'skipped', 'rule' => $rule->id];
             }
 
             // Transform
@@ -146,6 +168,11 @@ class GatewayEngine
                 $targetConn = $this->connectionManager->connect($rule->targetDevice);
             }
             $targetConn->write([$rule->targetPoint => $value], []);
+
+            // Record only after a successful write so a failed target retries next tick
+            if ($rule->trigger === 'change') {
+                $this->lastValues[$rule->id]['source'] = $currentSource;
+            }
 
             $latency = (microtime(true) - $start) * 1000;
 
@@ -190,5 +217,72 @@ class GatewayEngine
             throw new \RuntimeException("Circuit breaker is open for rule: $ruleId");
         }
         return $this->executeRule($rule, $breaker);
+    }
+
+    /**
+     * Match a standard 5-field cron expression (minute hour day month weekday).
+     */
+    private function cronMatches(string $expression, \DateTimeInterface $now): bool
+    {
+        $fields = preg_split('/\s+/', trim($expression));
+        if ($fields === false || count($fields) !== 5) {
+            return false;
+        }
+        [$minute, $hour, $dom, $month, $dow] = $fields;
+
+        if (!$this->cronFieldMatches($minute, (int) $now->format('i'), 0, 59)) {
+            return false;
+        }
+        if (!$this->cronFieldMatches($hour, (int) $now->format('G'), 0, 23)) {
+            return false;
+        }
+        if (!$this->cronFieldMatches($month, (int) $now->format('n'), 1, 12)) {
+            return false;
+        }
+
+        $domMatch = $this->cronFieldMatches($dom, (int) $now->format('j'), 1, 31);
+        $weekday = (int) $now->format('w');
+        $dowMatch = $this->cronFieldMatches($dow, $weekday, 0, 7)
+            || ($weekday === 0 && $this->cronFieldMatches($dow, 7, 0, 7));
+
+        // Standard cron: day-of-month and day-of-week are OR'ed when both are restricted.
+        if (trim($dom) === '*' || trim($dow) === '*') {
+            return $domMatch && $dowMatch;
+        }
+        return $domMatch || $dowMatch;
+    }
+
+    private function cronFieldMatches(string $field, int $value, int $min, int $max): bool
+    {
+        foreach (explode(',', $field) as $part) {
+            $step = 1;
+            if (str_contains($part, '/')) {
+                [$part, $stepValue] = explode('/', $part, 2);
+                $step = (int) $stepValue;
+                if ($step < 1) {
+                    return false;
+                }
+            }
+
+            if ($part === '*') {
+                $start = $min;
+                $end = $max;
+            } elseif (preg_match('/^(\d+)-(\d+)$/', $part, $matches)) {
+                $start = (int) $matches[1];
+                $end = (int) $matches[2];
+            } elseif (ctype_digit($part)) {
+                $start = $end = (int) $part;
+            } else {
+                return false;
+            }
+
+            if ($start < $min || $end > $max || $start > $end) {
+                return false;
+            }
+            if ($value >= $start && $value <= $end && ($value - $start) % $step === 0) {
+                return true;
+            }
+        }
+        return false;
     }
 }

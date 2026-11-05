@@ -20,6 +20,12 @@ class DatabaseConfigRepositoryTest extends TestCase
         $this->repo = new DatabaseConfigRepository($this->pdo);
     }
 
+    public function testRejectsInvalidTablePrefix(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new DatabaseConfigRepository($this->pdo, 'industrial_; DROP TABLE devices; --');
+    }
+
     public function testSetAndGetDeviceConfig(): void
     {
         $this->repo->setDeviceConfig('plc-001', [

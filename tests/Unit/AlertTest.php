@@ -6,6 +6,7 @@
 namespace Erikwang2013\IndustrialProtocols\Tests\Unit;
 use Erikwang2013\IndustrialProtocols\Alert\AlertManager;
 use Erikwang2013\IndustrialProtocols\Alert\LogAlertChannel;
+use Erikwang2013\IndustrialProtocols\Alert\WebhookAlertChannel;
 use Erikwang2013\IndustrialProtocols\Log\NullLogDriver;
 use PHPUnit\Framework\TestCase;
 
@@ -27,5 +28,12 @@ class AlertTest extends TestCase
         // No channels added - send should not throw
         $manager->send('Test', 'Message');
         $this->assertTrue(true);
+    }
+
+    public function testWebhookRejectsPrivateAddress(): void
+    {
+        $channel = new WebhookAlertChannel('http://127.0.0.1/hook');
+        $this->expectException(\InvalidArgumentException::class);
+        $channel->send('Test', 'Message');
     }
 }

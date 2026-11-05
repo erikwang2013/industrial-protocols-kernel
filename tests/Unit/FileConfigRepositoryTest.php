@@ -77,6 +77,14 @@ class FileConfigRepositoryTest extends TestCase
         $this->repo->getDeviceConfig('plc-002');
     }
 
+    public function testPersistWritesReloadableConfig(): void
+    {
+        $this->repo->setDeviceConfig('plc-003', ['protocol' => 'modbus', 'host' => '127.0.0.1', 'port' => 502]);
+
+        $reloaded = new FileConfigRepository($this->tmpFile);
+        $this->assertSame('modbus', $reloaded->getDeviceConfig('plc-003')['protocol']);
+    }
+
     public function testDataPoints(): void
     {
         $this->repo->setDataPoints('plc-001', [

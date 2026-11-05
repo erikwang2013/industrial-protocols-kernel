@@ -11,7 +11,12 @@ class DatabaseConfigRepository implements ConfigRepositoryInterface
     private array $cache = [];
     private bool $loaded = false;
 
-    public function __construct(private \PDO $pdo, private string $tablePrefix = 'industrial_') {}
+    public function __construct(private \PDO $pdo, private string $tablePrefix = 'industrial_')
+    {
+        if (!preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $this->tablePrefix)) {
+            throw new \InvalidArgumentException("Invalid table prefix: {$this->tablePrefix}");
+        }
+    }
 
     private function ensureTable(): void
     {

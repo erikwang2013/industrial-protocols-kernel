@@ -78,6 +78,24 @@ class FileConfigRepository implements ConfigRepositoryInterface
 
     private function persist(): void
     {
-        file_put_contents($this->configPath, '<?php return ' . var_export($this->config, true) . ';');
+        $contents = '<?php return ' . var_export($this->config, true) . ';';
+
+        $dir = dirname($this->configPath);
+        $temp = @tempnam($dir, '.industrial-config-');
+        if ($temp === false) {
+            throw new RuntimeException("Cannot create temporary config file in: {$dir}");
+        }
+
+        $written = file_put_contents($temp, $contents);
+
+        $perms = @fileperms($this->configPath);
+        if ($perms !== false) {
+            @chmod($temp, $perms & 0777);
+        }
+
+        if ($written === false || $written !== strlen($contents) || !rename($temp, $this->configPath)) {
+            @unlink($temp);
+            throw new RuntimeException("Failed to persist config: {$this->configPath}");
+        }
     }
 }
