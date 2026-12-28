@@ -167,7 +167,7 @@ class GatewayEngine
             if (!$targetConn) {
                 $targetConn = $this->connectionManager->connect($rule->targetDevice);
             }
-            $targetConn->write([$rule->targetPoint => $value], []);
+            $targetConn->write($rule->targetPoint, [$value]);
 
             // Record only after a successful write so a failed target retries next tick
             if ($rule->trigger === 'change') {

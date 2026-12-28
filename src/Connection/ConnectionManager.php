@@ -69,7 +69,13 @@ class ConnectionManager
 
     public function getConnection(string $deviceId): ?ConnectorInterface
     {
-        return $this->strategy->getActiveConnections()[$deviceId] ?? null;
+        if (!isset($this->strategy->getActiveConnections()[$deviceId])) {
+            return null;
+        }
+        // Route through the strategy so pooled connections rotate instead of always returning pool[0].
+        return $this->strategy->getOrCreate($deviceId, static function (): ConnectorInterface {
+            throw new \LogicException("Connection disappeared during lookup: $deviceId");
+        });
     }
 
     public function getAllConnections(): array

@@ -11,6 +11,7 @@ use Erikwang2013\IndustrialProtocols\Connection\ConnectionManager;
 use Erikwang2013\IndustrialProtocols\Connection\ConnectionState;
 use Erikwang2013\IndustrialProtocols\Connection\HealthStatus;
 use Erikwang2013\IndustrialProtocols\Connection\Strategy\LazyStrategy;
+use Erikwang2013\IndustrialProtocols\Connection\Strategy\PooledStrategy;
 use Erikwang2013\IndustrialProtocols\Coroutine\SyncCoroutineAdapter;
 use Erikwang2013\IndustrialProtocols\Log\NullLogDriver;
 use Erikwang2013\IndustrialProtocols\Protocol\ConnectorInterface;
@@ -105,6 +106,45 @@ class ConnectionManagerTest extends TestCase
 
         $this->expectException(\RuntimeException::class);
         $manager->connect('non-existent');
+    }
+
+    public function testPooledGetConnectionRotatesThroughPool(): void
+    {
+        $connectors = [];
+        $protocol = $this->createMock(ProtocolInterface::class);
+        $protocol->method('getName')->willReturn('mock');
+        $protocol->method('createConnector')->willReturnCallback(function () use (&$connectors) {
+            $connector = $this->createMock(ConnectorInterface::class);
+            $connectors[] = $connector;
+            return $connector;
+        });
+
+        $configRepo = $this->createMock(ConfigRepositoryInterface::class);
+        $configRepo->method('getDeviceConfig')->willReturn([
+            'protocol' => 'mock',
+            'host'     => '127.0.0.1',
+            'port'     => 9999,
+            'timeout'  => 1000,
+        ]);
+
+        $eventDispatcher = $this->createMock(EventDispatcherInterface::class);
+        $eventDispatcher->method('dispatch')->willReturnArgument(0);
+
+        $manager = new ConnectionManager(
+            ['mock' => $protocol],
+            $configRepo,
+            $eventDispatcher,
+            new SyncCoroutineAdapter(),
+            new NullLogDriver(),
+            new PooledStrategy(2),
+        );
+
+        $connected = $manager->connect('test-device');
+        $this->assertCount(2, $connectors);
+        $this->assertSame($connectors[0], $connected);
+        $this->assertSame($connectors[1], $manager->getConnection('test-device'));
+        $this->assertSame($connectors[0], $manager->getConnection('test-device'));
+        $this->assertSame($connectors[1], $manager->getConnection('test-device'));
     }
 
     private function createMockProtocol(): ProtocolInterface

@@ -21,16 +21,23 @@ class PooledStrategy implements StrategyInterface
     public function getOrCreate(string $deviceId, callable $factory): ConnectorInterface
     {
         if (!isset($this->pools[$deviceId])) {
-            $this->pools[$deviceId] = [];
-            for ($i = 0; $i < $this->poolSize; $i++) {
-                $connector = $factory();
-                $this->pools[$deviceId][] = $connector;
+            $pool = [];
+            try {
+                for ($i = 0; $i < $this->poolSize; $i++) {
+                    $pool[] = $factory();
+                }
+            } catch (\Throwable $e) {
+                foreach ($pool as $connector) {
+                    try { $connector->disconnect(); } catch (\Throwable) {}
+                }
+                throw $e;
             }
+            $this->pools[$deviceId] = $pool;
             $this->nextIndex[$deviceId] = 0;
         }
 
         $index = $this->nextIndex[$deviceId];
-        $this->nextIndex[$deviceId] = ($index + 1) % $this->poolSize;
+        $this->nextIndex[$deviceId] = ($index + 1) % count($this->pools[$deviceId]);
 
         return $this->pools[$deviceId][$index];
     }

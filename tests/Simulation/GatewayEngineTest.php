@@ -140,12 +140,7 @@ class GatewayEngineTest extends TestCase
         $targetConnector = $this->createMock(ConnectorInterface::class);
         $targetConnector->expects($this->once())
             ->method('write')
-            ->with(
-                $this->callback(function ($data) {
-                    return isset($data['ns=1;s=Scaled']) && $data['ns=1;s=Scaled'] === 50;
-                }),
-                $this->anything()
-            );
+            ->with('ns=1;s=Scaled', [50]);
         $targetConnector->method('isConnected')->willReturn(true);
 
         $mockProtocol = $this->createMock(ProtocolInterface::class);
@@ -185,6 +180,29 @@ class GatewayEngineTest extends TestCase
         $result = $engine->executeOnce('gw-scaled');
         $this->assertSame('ok', $result['status']);
         $this->assertSame(50, $result['value']);
+    }
+
+    public function testWriteUsesPointAndValuesContract(): void
+    {
+        $source = $this->createMock(ConnectorInterface::class);
+        $source->method('read')->willReturn(['40001' => 100]);
+
+        $writes = [];
+        $target = $this->createMock(ConnectorInterface::class);
+        $target->method('write')->willReturnCallback(function ($points, $values) use (&$writes) {
+            $points = is_array($points) ? $points : [$points];
+            foreach ($points as $i => $point) {
+                $writes[$point] = $values[$point] ?? $values[$i] ?? null;
+            }
+            return $writes;
+        });
+
+        $engine = $this->engineWith($source, $target);
+        $engine->addRule(new GatewayRule('contract', 'plc-001', '40001', 'opcua-server', 'ns=1;s=Temp'));
+
+        $result = $engine->executeOnce('contract');
+        $this->assertSame('ok', $result['status']);
+        $this->assertSame(['ns=1;s=Temp' => 100], $writes);
     }
 
     public function testPollRuleRespectsInterval(): void

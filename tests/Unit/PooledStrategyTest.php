@@ -59,6 +59,45 @@ class PooledStrategyTest extends TestCase
         $this->assertSame($connectors[0], $c3);
     }
 
+    public function testFactoryFailureDoesNotLeavePartialPool(): void
+    {
+        $first = $this->createMock(ConnectorInterface::class);
+        $first->expects($this->once())->method('disconnect');
+
+        $calls = 0;
+        $strategy = new PooledStrategy(2);
+        try {
+            $strategy->getOrCreate('dev-1', function () use (&$calls, $first) {
+                if (++$calls === 2) {
+                    throw new \RuntimeException('connect failed');
+                }
+                return $first;
+            });
+            $this->fail('Expected factory failure to propagate');
+        } catch (\RuntimeException $e) {
+            $this->assertSame('connect failed', $e->getMessage());
+        }
+
+        $this->assertSame(2, $calls);
+        $this->assertEmpty($strategy->getActiveConnections());
+
+        $connectors = [
+            $this->createMock(ConnectorInterface::class),
+            $this->createMock(ConnectorInterface::class),
+        ];
+        $index = 0;
+        $factory = function () use ($connectors, &$index) {
+            return $connectors[$index++];
+        };
+        $r1 = $strategy->getOrCreate('dev-1', $factory);
+        $r2 = $strategy->getOrCreate('dev-1', $factory);
+        $r3 = $strategy->getOrCreate('dev-1', $factory);
+
+        $this->assertSame($connectors[0], $r1);
+        $this->assertSame($connectors[1], $r2);
+        $this->assertSame($connectors[0], $r3);
+    }
+
     public function testPooledStrategyDisconnectAll(): void
     {
         $connector = $this->createMock(ConnectorInterface::class);
