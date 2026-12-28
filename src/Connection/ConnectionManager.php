@@ -73,7 +73,7 @@ class ConnectionManager
             return null;
         }
         // Route through the strategy so pooled connections rotate instead of always returning pool[0].
-        return $this->strategy->getOrCreate($deviceId, static function (): ConnectorInterface {
+        return $this->strategy->getOrCreate($deviceId, static function () use ($deviceId): ConnectorInterface {
             throw new \LogicException("Connection disappeared during lookup: $deviceId");
         });
     }
